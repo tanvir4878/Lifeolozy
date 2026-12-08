@@ -3,11 +3,11 @@
 ## File map: kon file-e ki edit korben
 | File | Ki ache |
 |---|---|
-| src/worker.js | Homepage, section page, article page, SEO, sitemap, API (layout/text/section naam ekhane) |
+| src/worker.js | Homepage, section → subtopic → content pages, SEO, sitemap, API (layout/text/section naam ekhane) |
 | src/style.css | Sob color, design, mobile layout (theme color: `--p`, `--p2`, button: `--ac` ekdom upore) |
-| src/admin.html | Admin panel (/admin) |
+| src/admin.html | Admin panel (/admin): subtopic, content, product, ads management |
 | wrangler.jsonc | Cloudflare config (D1 ID ekhane) |
-| schema.sql | Database table (shudhu ekbar run korte hoy) |
+| schema.sql | Articles, subtopics, products, settings tables (shudhu ekbar run korte hoy) |
 
 ## Setup
 1. GitHub repo-te sob file upload (`src` folder shoho). Ager `public` folder thakle delete korun, ar lagbe na.
@@ -24,8 +24,14 @@
 4. Section-er nam/icon change: `src/worker.js` er shurur `const S=[...]` list.
 5. Content, product, ads: Admin panel theke (code edit lagbe na).
 
-## Subtopic workflow (Admin)
-1. Add Content tab: section select > Subtopic title (jemon "How to reduce hair fall") > Thumbnail upload > Save. Content pore o dite paren.
-2. Manage tab > Edit diye content, FAQ pore add/update korun.
-3. Add Product tab > Show on topic select kore oi subtopic-er product dien (khali rakhle puro section-e dekhabe). Page-er sheshe prothome oi topic-er product, tarpor section-er product dekhay.
-4. Meta description, keywords, JSON-LD (Article, FAQ, Breadcrumb) ar FAQ title/content theke auto toiri hoy.
+## Section → Subtopic → Content workflow (Admin)
+1. **Add Subtopic** tab: section select (jemon Hair Care) > subtopic name (jemon "Hairfall") > subtopic image upload > short description > Save.
+2. **Add Content** tab: subtopic select (jemon Hairfall) > content page title (jemon "How to Stop Hair Fall Naturally") > thumbnail upload > full content > one or more content images > FAQ > Save / Publish.
+3. Subtopic select korle section automatic set hoy. Subtopic na dile purono section-level content add kora jabe.
+4. **Manage** tab theke subtopic/content edit ba delete kora jabe. Subtopic delete korle tar content pages delete hoy na—section-level content hoye jay.
+5. Website-e section page-e subtopic cards dekhabe. Subtopic page-e tar content pages, ar article page-e subtopic breadcrumb + content image gallery dekhabe.
+6. Add Product tab > Show on content page select kore product dien (khali rakhle puro section-e dekhabe).
+7. Meta description, keywords, JSON-LD (Article, FAQ, Breadcrumb) ar FAQ title/content theke auto toiri hoy.
+
+## Database update
+Updated `schema.sql` ekbar run korun. Existing install-er jonno worker automatically `subtopics` table ar `articles` er `subtopic_id` / `images` column add korer chesta korbe, tai purono content overwrite hoy na.
