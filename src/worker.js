@@ -20,11 +20,29 @@ const pcard=p=>`<div class="pc"><a class="pi" href="${E(p.link)}" target="_blank
 const pager=(pg,tot,per,base)=>{const n=Math.ceil(tot/per);if(n<2)return'';return`<div class="pg">${Array.from({length:n},(_,i)=>`<a class="${i+1==pg?'on':''}" href="${base}?page=${i+1}">${i+1}</a>`).join('')}</div>`};
 const tok=async env=>[...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(env.ADMIN_PASSWORD+'|lz')))].map(b=>b.toString(16).padStart(2,'0')).join('');
 const all=(env,q,...b)=>env.DB.prepare(q).bind(...b).all().then(r=>r.results);
+let schemaEnv,schemaPromise;
+function ensureSchema(env){if(schemaEnv===env&&schemaPromise)return schemaPromise;schemaEnv=env;schemaPromise=(async()=>{
+ const migrate=async sql=>{try{await env.DB.prepare(sql).run()}catch{}};
+ await env.DB.prepare('CREATE TABLE IF NOT EXISTS articles(id INTEGER PRIMARY KEY AUTOINCREMENT,slug TEXT UNIQUE,sec TEXT,title TEXT,img TEXT,body TEXT,faq TEXT,created INTEGER,subtopic_id INTEGER,images TEXT)').run();
+ await env.DB.prepare('CREATE TABLE IF NOT EXISTS subtopics(id INTEGER PRIMARY KEY AUTOINCREMENT,sec TEXT,slug TEXT UNIQUE,title TEXT,img TEXT,description TEXT,created INTEGER)').run();
+ await env.DB.prepare('CREATE TABLE IF NOT EXISTS products(id INTEGER PRIMARY KEY AUTOINCREMENT,sec TEXT,name TEXT,price TEXT,img TEXT,link TEXT,aid INTEGER)').run();
+ await env.DB.prepare('CREATE TABLE IF NOT EXISTS settings(k TEXT PRIMARY KEY,v TEXT)').run();
+ await migrate('ALTER TABLE articles ADD COLUMN subtopic_id INTEGER');
+ await migrate('ALTER TABLE articles ADD COLUMN images TEXT');
+ await migrate('ALTER TABLE products ADD COLUMN aid INTEGER');
+ await env.DB.prepare('CREATE INDEX IF NOT EXISTS ix_articles_subtopic ON articles(subtopic_id)').run();
+ await env.DB.prepare('CREATE INDEX IF NOT EXISTS ix_subtopics_section ON subtopics(sec)').run();
+ })().catch(e=>{schemaPromise=null;throw e});return schemaPromise}
+const slugify=t=>String(t||'').toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'').slice(0,60);
+const imageList=a=>{try{const v=JSON.parse(a?.images||'[]');return Array.isArray(v)?v.filter(x=>typeof x==='string'&&x.trim()).slice(0,20):[]}catch{return[]}};
+const cleanImages=v=>Array.isArray(v)?[...new Set(v.map(x=>String(x||'').trim()).filter(Boolean))].slice(0,20):[];
 
 const PH='<svg xmlns="http://www.w3.org/2000/svg" width="600" height="400"><defs><linearGradient id="g"><stop offset="0" stop-color="#046e5b"/><stop offset="1" stop-color="#3fbf9f"/></linearGradient></defs><rect width="600" height="400" fill="url(#g)"/><text x="300" y="215" font-size="44" fill="#fff" text-anchor="middle" font-family="Arial" font-weight="700">Lifeolozy</text></svg>';
 const si=p=>`<svg class="si" viewBox="0 0 24 24">${p}</svg>`;
 const SV={search:'<circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/>',menu:'<path d="M4 7h16M4 12h16M4 17h16"/>',moon:'<path d="M20 14A8 8 0 0 1 10 4a8 8 0 1 0 10 10z"/>',x:'<path d="M6 6l12 12M18 6L6 18"/>',home:'<path d="M3 11l9-8 9 8v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/>',ok:'<circle cx="12" cy="12" r="9"/><path d="M8 12l3 3 5-6"/>'};
 const sp=k=>si((S.find(x=>x[0]==k)||[0,0,''])[2]);
+const subtopicCard=s=>`<a class="card subcard" href="/c/${s.sec}/${E(s.slug)}"><img loading="lazy" src="${E(s.img||'/ph.svg')}" alt="${E(s.title)}"><div class="b"><span class="tag">${nm(s.sec)}</span><h3>${E(s.title)}</h3><p>${E(s.description||'Explore related content pages in this subtopic.')}</p><span class="subcount">${s.article_count||0} content page${(s.article_count||0)===1?'':'s'} →</span></div></a>`;
+const contentGallery=a=>{const imgs=imageList(a);return imgs.length?`<div class="content-gallery" aria-label="Content images">${imgs.map((src,i)=>`<figure><img loading="lazy" src="${E(src)}" alt="${E(a.title)} image ${i+1}"></figure>`).join('')}</div>`:''};
 const searchForm=(value='',id='site-search',cls='')=>`<form class="sf ${cls}" action="/search" method="get" role="search" data-search-form><div class="sf-in"><input name="q" type="search" value="${E(value)}" maxlength="80" placeholder="Search hair fall, skin care, sleep…" aria-label="Search Lifeolozy" autocomplete="off" spellcheck="false" aria-autocomplete="list" aria-controls="${id}-list" aria-expanded="false"><button class="sc" type="button" aria-label="Clear search" hidden>${si(SV.x)}</button><button class="sb" type="submit" aria-label="Search">${si(SV.search)}</button></div><div class="sg" id="${id}-list" role="listbox" aria-label="Matching content pages" hidden></div><span class="sl" role="status" aria-live="polite"></span></form>`;
 async function view(env,u,o,body){
  const s=Object.fromEntries((await all(env,'SELECT k,v FROM settings')).map(x=>[x.k,x.v]));
@@ -45,8 +63,8 @@ async function home(env,u){
  const pg=Math.max(1,+u.searchParams.get('page')||1),per=9;
  const tot=(await env.DB.prepare('SELECT COUNT(*) n FROM articles').first()).n;
  const L=await all(env,'SELECT * FROM articles ORDER BY created DESC LIMIT ? OFFSET ?',per,(pg-1)*per);
- let R=[],F=[],G=[];
- if(pg==1){R=await all(env,'SELECT * FROM articles ORDER BY RANDOM() LIMIT 4');F=await all(env,'SELECT * FROM products ORDER BY id DESC LIMIT 10');G=await all(env,'SELECT * FROM articles ORDER BY created DESC LIMIT 80')}
+ let R=[],F=[],G=[],ST=[];
+ if(pg==1){R=await all(env,'SELECT * FROM articles ORDER BY RANDOM() LIMIT 4');F=await all(env,'SELECT * FROM products ORDER BY id DESC LIMIT 10');G=await all(env,'SELECT * FROM articles ORDER BY created DESC LIMIT 80');ST=await all(env,'SELECT st.*,(SELECT COUNT(*) FROM articles a WHERE a.subtopic_id=st.id) article_count FROM subtopics st ORDER BY st.created DESC,st.id DESC LIMIT 10')}
  const blocks=['skin','hair','body','mind'].map(k=>{const x=G.filter(a=>a.sec==k).slice(0,4);return x.length?`<div class="bh"><h2 class="t">${nm(k)}</h2><a href="/c/${k}">See all ›</a></div><div class="grid">${x.map(card).join('')}</div>`:''}).join('');
  const tr=[['Expert Written','Reliable guides'],['Worldwide','US, Europe & more'],['Updated Daily','Fresh stories'],['Free to Read','No sign-up']].map(x=>`<div>${si(SV.ok)}<p style="margin:0">${x[0]}<span>${x[1]}</span></p></div>`).join('');
  return view(env,u,{t:'Lifeolozy – Skin, Hair, Body, Mind & Lifestyle Guides',d:'Expert lifestyle guides on skin, hair, body, mental health, fitness, food, sleep and fashion for men and women.',c:'/',ld:{'@context':'https://schema.org','@type':'WebSite',name:'Lifeolozy',url:u.origin}},
@@ -54,6 +72,7 @@ async function home(env,u){
  <div class="hs"><a class="pr1" href="/c/skin">${ic('skin')}<b>Glow Guide</b><span>Skin care routines that work</span></a><a class="pr2" href="/c/mind">${ic('mind')}<b>Calm Mind</b><span>Mental wellness tips</span></a></div></div>
  <div class="trust">${tr}</div>
  <h2 class="t">Shop by Topic</h2><div class="tg">${S.map(x=>`<a href="/c/${x[0]}">${ic(x[0])}<span>${x[1]}</span></a>`).join('')}</div>
+ ${ST.length?`<h2 class="t">Explore Subtopics</h2><div class="grid">${ST.map(subtopicCard).join('')}</div>`:''}
  ${R.length?`<h2 class="t">Trending Now</h2><div class="grid">${R.map(card).join('')}</div>`:''}
  ${F.length?`<h2 class="t">Featured Products</h2><div class="prow">${F.map(pcard).join('')}</div>`:''}
  <h2 class="t" id="latest">Latest Stories</h2><div class="grid">${L.map(card).join('')||'<p class="mu">No stories yet. Add content from /admin.</p>'}</div>${pager(pg,tot,per,'/')}
@@ -69,7 +88,7 @@ function searchQuery(q){const raw=searchNorm(q).slice(0,80),expanded=raw.replace
 function editDistance(a,b){let prev=Array.from({length:b.length+1},(_,i)=>i);for(let i=1;i<=a.length;i++){const row=[i];for(let j=1;j<=b.length;j++)row[j]=Math.min(row[j-1]+1,prev[j]+1,prev[j-1]+(a[i-1]===b[j-1]?0:1));prev=row}return prev[b.length]}
 function correctSearch(query,vocab){const vocabWords=[...new Set(vocab.flatMap(searchWords))],known=new Set([...vocabWords,...SEARCH_COMMON]);let changed=false;const tokens=query.tokens.map(t=>{if(t.length<4||known.has(t))return t;const max=t.length>=9?2:1;let best=t,dist=max+1;for(const v of vocabWords){if(Math.abs(v.length-t.length)>max)continue;const d=editDistance(t,v);if(d<dist){dist=d;best=v}}if(best!==t&&dist<=max){changed=true;return best}return t});if(!changed)return null;const text=tokens.join(' ');return{text,query:searchQuery(text)}}
 async function searchVocabulary(env){let v=SEARCH_POPULAR.slice();try{v=v.concat((await all(env,'SELECT title FROM articles')).map(x=>x.title))}catch{}return v}
-async function searchCandidates(env,terms){if(!terms.length)return[];const clauses=[],vals=[];for(const t of terms){const like='%'+t+'%';clauses.push('(title LIKE ? OR body LIKE ? OR faq LIKE ?)');vals.push(like,like,like)}return all(env,`SELECT * FROM articles WHERE ${clauses.join(' OR ')} ORDER BY created DESC`,...vals)}
+async function searchCandidates(env,terms){if(!terms.length)return[];const clauses=[],vals=[];for(const t of terms){const like='%'+t+'%';clauses.push('(a.title LIKE ? OR a.body LIKE ? OR a.faq LIKE ?)');vals.push(like,like,like)}return all(env,`SELECT a.*,st.title subtopic_title,st.slug subtopic_slug FROM articles a LEFT JOIN subtopics st ON st.id=a.subtopic_id WHERE ${clauses.join(' OR ')} ORDER BY a.created DESC`,...vals)}
 function countTerm(text,term){if(!text||!term)return 0;let n=0;for(const w of String(text).split(' '))if(w===term||(term.length>=4&&w.startsWith(term)))n++;return n}
 function searchFaq(a){try{const f=JSON.parse(a.faq||'[]');return Array.isArray(f)?f.map(x=>Array.isArray(x)?x.join(' '):'').join('. '):''}catch{return''}}
 function sentenceScore(text,query){const n=searchNorm(text);let score=0;for(const t of query.terms)score+=countTerm(n,t)*3;if(query.phrase&&n.includes(query.phrase))score+=10;return score}
@@ -90,13 +109,24 @@ async function search(env,u){const q=(u.searchParams.get('q')||'').trim().slice(
  const results=L.length?`<div class="grid search-results">${L.map(a=>searchCard(a,data.terms)).join('')}</div>`:`<div class="search-empty"><span class="empty-ico">${si(SV.search)}</span><h2>No matching content pages found</h2><p>Try a different word or a shorter phrase.</p></div>`;
  return view(env,u,{t:`Search: ${q} | Lifeolozy`,d:'Find matching Lifeolozy content pages by words in titles, articles and FAQs.',c:'/search'},`<div class="w search-page">${bar}<section class="search-content"><div class="search-head"><div><h2 class="t">Results for “${E(q)}”</h2><p class="mu">${total} matching content page${total===1?'':'s'} found in article titles, content and FAQs.</p></div><div class="search-sort" aria-label="Sort results"><a class="${sort==='relevance'?'on':''}" href="${searchPageUrl(q,'relevance',1)}">Most relevant</a><a class="${sort==='newest'?'on':''}" href="${searchPageUrl(q,'newest',1)}">Newest</a></div></div>${data.corrected?`<div class="search-correction">Showing content pages for <a href="/search?q=${encodeURIComponent(data.corrected)}">“${E(data.corrected)}”</a>. <a href="/search?q=${encodeURIComponent(q)}">Search the original spelling instead</a>.</div>`:''}${results}${searchPager(pg,pages,make)}</section></div>`);
 }
-async function cat(env,u,k){
- if(!S.find(x=>x[0]==k))return new Response('Not found',{status:404});
+async function cat(env,u,k,sub){
+ if(!S.find(x=>x[0]===k))return new Response('Not found',{status:404});
+ if(sub)return subtopic(env,u,k,sub);
  const pg=Math.max(1,+u.searchParams.get('page')||1),per=12;
- const tot=(await env.DB.prepare('SELECT COUNT(*) n FROM articles WHERE sec=?').bind(k).first()).n;
- const L=await all(env,'SELECT * FROM articles WHERE sec=? ORDER BY created DESC LIMIT ? OFFSET ?',k,per,(pg-1)*per);
+ const tot=(await env.DB.prepare('SELECT COUNT(*) n FROM articles WHERE sec=? AND subtopic_id IS NULL').bind(k).first()).n;
+ const L=await all(env,'SELECT * FROM articles WHERE sec=? AND subtopic_id IS NULL ORDER BY created DESC LIMIT ? OFFSET ?',k,per,(pg-1)*per);
+ const ST=await all(env,'SELECT st.*,(SELECT COUNT(*) FROM articles a WHERE a.subtopic_id=st.id) article_count FROM subtopics st WHERE st.sec=? ORDER BY st.created DESC,st.id DESC',k);
  return view(env,u,{t:`${nm(k)} Tips & Guides | Lifeolozy`,d:`Expert ${nm(k).toLowerCase()} topics, tips and product picks for men and women.`},
- `<section class="hero sm"><div class="w">${ic(k)}<h1>${nm(k)}</h1><p>All topics about ${nm(k).toLowerCase()}.</p></div></section><div class="w"><div class="grid">${L.map(card).join('')||'<p class="mu">No topics yet.</p>'}</div>${pager(pg,tot,per,'/c/'+k)}</div>`);
+ `<section class="hero sm"><div class="w">${ic(k)}<h1>${nm(k)}</h1><p>Explore subtopics and related content about ${nm(k).toLowerCase()}.</p></div></section><div class="w">${ST.length?`<h2 class="t">Subtopics</h2><div class="grid">${ST.map(subtopicCard).join('')}</div>`:''}<h2 class="t">${ST.length?'More content':'All content'}</h2><div class="grid">${L.map(card).join('')||(ST.length?'':'<p class="mu">No content yet. Add a subtopic or article from /admin.</p>')}</div>${pager(pg,tot,per,'/c/'+k)}</div>`);
+}
+async function subtopic(env,u,k,slug){
+ const st=await env.DB.prepare('SELECT * FROM subtopics WHERE sec=? AND slug=?').bind(k,slug).first();
+ if(!st)return new Response('Not found',{status:404});
+ const pg=Math.max(1,+u.searchParams.get('page')||1),per=12;
+ const tot=(await env.DB.prepare('SELECT COUNT(*) n FROM articles WHERE subtopic_id=?').bind(st.id).first()).n;
+ const L=await all(env,'SELECT * FROM articles WHERE subtopic_id=? ORDER BY created DESC LIMIT ? OFFSET ?',st.id,per,(pg-1)*per);
+ return view(env,u,{t:`${st.title} – ${nm(k)} | Lifeolozy`,d:st.description||`Related ${st.title.toLowerCase()} content, tips and guides in ${nm(k)}.`,i:st.img?new URL(st.img,u.origin).href:''},
+ `<section class="hero sm"><div class="w">${ic(k)}<h1>${E(st.title)}</h1><p>${E(st.description||'Explore related content pages in this subtopic.')}</p></div></section><div class="w">${st.img?`<img class="subtopic-banner" src="${E(st.img)}" alt="${E(st.title)}">`:''}<nav class="bc"><a href="/">Home</a> › <a href="/c/${k}">${nm(k)}</a> › ${E(st.title)}</nav><div class="grid">${L.map(card).join('')||'<p class="mu">No content pages in this subtopic yet.</p>'}</div>${pager(pg,tot,per,'/c/'+k+'/'+st.slug)}</div>`);
 }
 const STOP=new Set('a an the of to and or for in on with how what is are your you my best top tips guide why when do does can i it at by from as be this that'.split(' '));
 const words=t=>String(t).toLowerCase().replace(/[^a-z0-9\s]/g,' ').split(/\s+/).filter(w=>w&&!STOP.has(w));
@@ -110,7 +140,7 @@ function autoFaq(a){const T=a.title.replace(/\?$/,''),h=a.sec!='fashion',B=a.bod
  [`Is ${T} safe for everyone?`,pick(B,'safe consult doctor allergy')||'This is general information. Check product labels and consult a qualified professional if you have a medical condition, allergies, or are pregnant.'],
  [h?`When should I see a doctor or specialist about ${T}?`:`Which products are best for ${T}?`,h?(pick(B,'doctor specialist professional severe')||'See a licensed professional if the problem is severe, sudden, painful or keeps getting worse despite a consistent routine.'):'Choose products that match your needs, budget and style. See the recommended products at the end of this page.']].filter(x=>x[1])}
 async function art(env,u,slug){
- const a=await env.DB.prepare('SELECT * FROM articles WHERE slug=?').bind(slug).first();
+ const a=await env.DB.prepare('SELECT a.*,st.title subtopic_title,st.slug subtopic_slug FROM articles a LEFT JOIN subtopics st ON st.id=a.subtopic_id WHERE a.slug=?').bind(slug).first();
  if(!a)return new Response('Not found',{status:404});
  const has=!!(a.body&&a.body.trim());
  let faq=[];try{faq=JSON.parse(a.faq||'[]')}catch{}
@@ -119,16 +149,20 @@ async function art(env,u,slug){
  try{P=await all(env,'SELECT * FROM products WHERE aid=? ORDER BY id DESC LIMIT 10',a.id);
   if(P.length<10)P=P.concat(await all(env,'SELECT * FROM products WHERE sec=? AND (aid IS NULL OR aid!=?) ORDER BY id DESC LIMIT ?',a.sec,a.id,10-P.length))}
  catch{P=await all(env,'SELECT * FROM products WHERE sec=? ORDER BY id DESC LIMIT 10',a.sec)}
- const R=await all(env,'SELECT * FROM articles WHERE sec=? AND id!=? ORDER BY created DESC LIMIT 3',a.sec,a.id);
+ let R=[];if(a.subtopic_id)R=await all(env,'SELECT * FROM articles WHERE subtopic_id=? AND id!=? ORDER BY created DESC LIMIT 3',a.subtopic_id,a.id);
+ if(R.length<3)R=R.concat(await all(env,'SELECT * FROM articles WHERE sec=? AND id!=? AND (subtopic_id IS NULL OR subtopic_id!=?) ORDER BY created DESC LIMIT ?',a.sec,a.id,a.subtopic_id||0,3-R.length));
  const k=kws(a),T=a.title.length>58?a.title.slice(0,57)+'…':a.title;
  const d=has&&a.body.trim().length>=60?a.body.replace(/\s+/g,' ').slice(0,155):`Learn about ${a.title}: tips, expert guidance, FAQs and recommended products on Lifeolozy.`;
  const img=a.img?new URL(a.img,u.origin).href:undefined;
- const ld=[{'@context':'https://schema.org','@type':'Article',headline:a.title,description:d,image:img,keywords:k.join(', '),articleSection:nm(a.sec),wordCount:a.body?a.body.split(/\s+/).length:0,mainEntityOfPage:u.origin+u.pathname,datePublished:new Date(a.created).toISOString(),dateModified:new Date(a.created).toISOString(),author:{'@type':'Organization',name:'Lifeolozy'},publisher:{'@type':'Organization',name:'Lifeolozy'}},
-  {'@context':'https://schema.org','@type':'BreadcrumbList',itemListElement:[['Home','/'],[nm(a.sec),'/c/'+a.sec],[a.title,u.pathname]].map((x,i)=>({'@type':'ListItem',position:i+1,name:x[0],item:u.origin+x[1]}))}];
+ const crumbs=[['Home','/'],[nm(a.sec),'/c/'+a.sec]];if(a.subtopic_slug)crumbs.push([a.subtopic_title,'/c/'+a.sec+'/'+a.subtopic_slug]);crumbs.push([a.title,u.pathname]);
+ const ld=[{'@context':'https://schema.org','@type':'Article',headline:a.title,description:d,image:img,keywords:k.join(', '),articleSection:a.subtopic_title||nm(a.sec),wordCount:a.body?a.body.split(/\s+/).length:0,mainEntityOfPage:u.origin+u.pathname,datePublished:new Date(a.created).toISOString(),dateModified:new Date(a.created).toISOString(),author:{'@type':'Organization',name:'Lifeolozy'},publisher:{'@type':'Organization',name:'Lifeolozy'}},
+  {'@context':'https://schema.org','@type':'BreadcrumbList',itemListElement:crumbs.map((x,i)=>({'@type':'ListItem',position:i+1,name:x[0],item:u.origin+x[1]}))}];
  if(faq.length)ld.push({'@context':'https://schema.org','@type':'FAQPage',mainEntity:faq.map(f=>({'@type':'Question',name:f[0],acceptedAnswer:{'@type':'Answer',text:f[1]}}))});
+ const bc=crumbs.map((x,i)=>i===crumbs.length-1?E(x[0]):`<a href="${x[1]}">${E(x[0])}</a>`).join(' › ');
  return view(env,u,{t:T+' | Lifeolozy',d,i:img||'',ld,k:k.join(', '),n:!has},
- `<div class="w"><article class="art"><nav class="bc"><a href="/">Home</a> › <a href="/c/${a.sec}">${nm(a.sec)}</a> › ${E(a.title)}</nav><h1>${E(a.title)}</h1><p class="mu">${new Date(a.created).toDateString()} · ${Math.max(1,Math.round((a.body||'').split(/\s+/).length/200))} min read</p><img class="hi" src="${E(a.img||'/ph.svg')}" alt="${E(a.title)}"><div class="ad"><!--INART--></div>
+ `<div class="w"><article class="art"><nav class="bc">${bc}</nav><h1>${E(a.title)}</h1><p class="mu">${new Date(a.created).toDateString()} · ${Math.max(1,Math.round((a.body||'').split(/\s+/).length/200))} min read</p>${a.subtopic_slug?`<p><a class="tag" href="/c/${a.sec}/${a.subtopic_slug}">${E(a.subtopic_title)}</a></p>`:''}<img class="hi" src="${E(a.img||'/ph.svg')}" alt="${E(a.title)}"><div class="ad"><!--INART--></div>
  <div class="txt">${has?a.body.split(/\n{2,}/).map(p=>`<p>${E(p)}</p>`).join(''):'<p class="mu">Detailed guide coming soon.</p>'}</div>
+ ${contentGallery(a)}
  ${faq.length?`<h2 class="t">Frequently Asked Questions</h2>${faq.map(f=>`<details><summary>${E(f[0])}</summary><p>${E(f[1])}</p></details>`).join('')}`:''}
  <h2 class="t">Related Keywords</h2><div class="kw">${k.map(x=>`<a href="/search?q=${encodeURIComponent(x)}">${E(x)}</a>`).join('')}</div></article>
  ${R.length?`<h2 class="t">Related Reading</h2><div class="grid">${R.map(card).join('')}</div>`:''}
@@ -136,17 +170,21 @@ async function art(env,u,slug){
 }
 async function api(req,env,u){
  const p=u.pathname,m=req.method;
- if(p=='/api/search/suggest'&&m=='GET'){const q=(u.searchParams.get('q')||'').trim().slice(0,80);if(q.length<2)return searchJSON({q,total:0,articles:[]});const data=await searchContent(env,q,6);return searchJSON({q,total:data.total,articles:data.results.map(a=>({title:a.title,slug:a.slug,sec:a.sec,section:nm(a.sec),img:a.img||''}))})}
+ if(p=='/api/search/suggest'&&m=='GET'){await ensureSchema(env);const q=(u.searchParams.get('q')||'').trim().slice(0,80);if(q.length<2)return searchJSON({q,total:0,articles:[]});const data=await searchContent(env,q,6);return searchJSON({q,total:data.total,articles:data.results.map(a=>({title:a.title,slug:a.slug,sec:a.sec,section:[nm(a.sec),a.subtopic_title].filter(Boolean).join(' · '),img:a.img||''}))})}
  if(!env.ADMIN_PASSWORD)return J({error:'ADMIN_PASSWORD secret not set'},500);
  if(p=='/api/login'&&m=='POST'){const b=await req.json();return b.password===env.ADMIN_PASSWORD?J({token:await tok(env)}):J({error:'Wrong password'},401)}
- if((req.headers.get('authorization')||'')!='Bearer '+await tok(env))return J({error:'Unauthorized'},401);
- await env.DB.prepare('ALTER TABLE products ADD COLUMN aid INTEGER').run().catch(()=>{});
- if(p=='/api/article'&&m=='GET')return J(await env.DB.prepare('SELECT * FROM articles WHERE id=?').bind(u.searchParams.get('id')).first());
- if(p=='/api/data'){const s=Object.fromEntries((await all(env,'SELECT k,v FROM settings')).map(x=>[x.k,x.v]));return J({arts:await all(env,'SELECT id,title,sec,slug FROM articles ORDER BY created DESC LIMIT 100'),prods:await all(env,'SELECT * FROM products ORDER BY id DESC LIMIT 200'),s,secs:S.map(x=>[x[0],x[1]])})}
- if(p=='/api/article'&&m=='POST'){const b=await req.json();if(!b.title)return J({error:'Title required'},400);
-  if(b.id){await env.DB.prepare('UPDATE articles SET sec=?,title=?,img=?,body=?,faq=? WHERE id=?').bind(b.sec,b.title,b.img||'',b.body||'',JSON.stringify(b.faq||[]),b.id).run();return J({ok:1})}
-  const slug=b.title.toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'').slice(0,60)+'-'+Date.now().toString(36);
-  await env.DB.prepare('INSERT INTO articles(slug,sec,title,img,body,faq,created) VALUES(?,?,?,?,?,?,?)').bind(slug,b.sec,b.title,b.img||'',b.body||'',JSON.stringify(b.faq||[]),Date.now()).run();return J({ok:1,slug})}
+ if((req.headers.get('authorization')||'')!=='Bearer '+await tok(env))return J({error:'Unauthorized'},401);
+ await ensureSchema(env);
+ if(p=='/api/subtopic'&&m=='GET'){const r=await env.DB.prepare('SELECT * FROM subtopics WHERE id=?').bind(u.searchParams.get('id')).first();return J(r?{...r,article_count:(await env.DB.prepare('SELECT COUNT(*) n FROM articles WHERE subtopic_id=?').bind(r.id).first()).n}:null)}
+ if(p=='/api/data'){const s=Object.fromEntries((await all(env,'SELECT k,v FROM settings')).map(x=>[x.k,x.v]));const arts=await all(env,'SELECT id,title,sec,slug,subtopic_id,images FROM articles ORDER BY created DESC LIMIT 500');return J({arts:arts.map(a=>({...a,images:imageList(a)})),subs:await all(env,'SELECT st.*,(SELECT COUNT(*) FROM articles a WHERE a.subtopic_id=st.id) article_count FROM subtopics st ORDER BY st.created DESC,st.id DESC'),prods:await all(env,'SELECT * FROM products ORDER BY id DESC LIMIT 200'),s,secs:S.map(x=>[x[0],x[1]])})}
+ if(p=='/api/subtopic'&&m=='POST'){const b=await req.json();if(!b.title)return J({error:'Subtopic title required'},400);if(!S.some(x=>x[0]===b.sec))return J({error:'Valid section required'},400);const title=String(b.title).trim().slice(0,160),img=String(b.img||'').trim().slice(0,2000),description=String(b.description||'').trim().slice(0,500);
+  if(b.id){await env.DB.prepare('UPDATE subtopics SET sec=?,title=?,img=?,description=? WHERE id=?').bind(b.sec,title,img,description,b.id).run();await env.DB.prepare('UPDATE articles SET sec=? WHERE subtopic_id=?').bind(b.sec,b.id).run();return J({ok:1})}
+  const slug=slugify(title)+'-'+Date.now().toString(36);await env.DB.prepare('INSERT INTO subtopics(sec,slug,title,img,description,created) VALUES(?,?,?,?,?,?)').bind(b.sec,slug,title,img,description,Date.now()).run();return J({ok:1,slug})}
+ if(p=='/api/subtopic'&&m=='DELETE'){const id=u.searchParams.get('id');await env.DB.prepare('UPDATE articles SET subtopic_id=NULL WHERE subtopic_id=?').bind(id).run();await env.DB.prepare('DELETE FROM subtopics WHERE id=?').bind(id).run();return J({ok:1})}
+ if(p=='/api/article'&&m=='GET'){const r=await env.DB.prepare('SELECT * FROM articles WHERE id=?').bind(u.searchParams.get('id')).first();return J(r?{...r,images:imageList(r)}:null)}
+ if(p=='/api/article'&&m=='POST'){const b=await req.json();if(!b.title)return J({error:'Title required'},400);let sec=b.sec;const sub=b.subtopic_id?+b.subtopic_id:null;if(sub){const st=await env.DB.prepare('SELECT * FROM subtopics WHERE id=?').bind(sub).first();if(!st)return J({error:'Subtopic not found'},400);sec=st.sec}if(!S.some(x=>x[0]===sec))return J({error:'Valid section required'},400);const images=JSON.stringify(cleanImages(b.images));
+  if(b.id){await env.DB.prepare('UPDATE articles SET sec=?,subtopic_id=?,title=?,img=?,body=?,faq=?,images=? WHERE id=?').bind(sec,sub,b.title,b.img||'',b.body||'',JSON.stringify(b.faq||[]),images,b.id).run();return J({ok:1})}
+  const slug=slugify(b.title)+'-'+Date.now().toString(36);await env.DB.prepare('INSERT INTO articles(slug,sec,subtopic_id,title,img,body,faq,images,created) VALUES(?,?,?,?,?,?,?,?,?)').bind(slug,sec,sub,b.title,b.img||'',b.body||'',JSON.stringify(b.faq||[]),images,Date.now()).run();return J({ok:1,slug})}
  if(p=='/api/article'&&m=='DELETE'){await env.DB.prepare('DELETE FROM articles WHERE id=?').bind(u.searchParams.get('id')).run();return J({ok:1})}
  if(p=='/api/product'&&m=='POST'){const b=await req.json();if(!b.name)return J({error:'Name required'},400);await env.DB.prepare('INSERT INTO products(sec,name,price,img,link,aid) VALUES(?,?,?,?,?,?)').bind(b.sec,b.name,b.price||'',b.img||'',b.link||'#',b.aid?+b.aid:null).run();return J({ok:1})}
  if(p=='/api/product'&&m=='DELETE'){await env.DB.prepare('DELETE FROM products WHERE id=?').bind(u.searchParams.get('id')).run();return J({ok:1})}
@@ -157,6 +195,7 @@ async function api(req,env,u){
 export default{async fetch(req,env){
  const u=new URL(req.url),p=u.pathname;let m;
  try{
+  if(!p.startsWith('/api/')&&!p.startsWith('/img/')&&!['/style.css','/ph.svg','/admin','/admin/'].includes(p))await ensureSchema(env);
   if(p.startsWith('/api/'))return await api(req,env,u);
   if(p.startsWith('/img/')){const o=await env.BUCKET.get(p.slice(5));if(!o)return new Response('',{status:404});return new Response(o.body,{headers:{'content-type':o.httpMetadata?.contentType||'image/jpeg','cache-control':'public,max-age=31536000'}})}
   if(p=='/style.css')return new Response(CSS,{headers:{'content-type':'text/css;charset=utf-8','cache-control':'public,max-age=300'}});
@@ -165,9 +204,9 @@ export default{async fetch(req,env){
   if(p=='/ads.txt'){const r=await env.DB.prepare("SELECT v FROM settings WHERE k='ads_txt'").first();return new Response(r?.v||'',{headers:{'content-type':'text/plain'}})}
   if(p=='/search')return await search(env,u);
   if(p=='/robots.txt')return new Response(`User-agent: *\nAllow: /\nDisallow: /admin\nSitemap: ${u.origin}/sitemap.xml`);
-  if(p=='/sitemap.xml'){const A=await all(env,'SELECT slug,created FROM articles ORDER BY created DESC LIMIT 5000');return new Response(`<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>${u.origin}/</loc></url>${S.map(x=>`<url><loc>${u.origin}/c/${x[0]}</loc></url>`).join('')}${A.map(a=>`<url><loc>${u.origin}/a/${a.slug}</loc><lastmod>${new Date(a.created).toISOString().slice(0,10)}</lastmod></url>`).join('')}</urlset>`,{headers:{'content-type':'application/xml'}})}
+  if(p=='/sitemap.xml'){const A=await all(env,'SELECT slug,created FROM articles ORDER BY created DESC LIMIT 5000'),ST=await all(env,'SELECT sec,slug FROM subtopics ORDER BY created DESC LIMIT 5000');return new Response(`<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>${u.origin}/</loc></url>${S.map(x=>`<url><loc>${u.origin}/c/${x[0]}</loc></url>`).join('')}${ST.map(s=>`<url><loc>${u.origin}/c/${s.sec}/${s.slug}</loc></url>`).join('')}${A.map(a=>`<url><loc>${u.origin}/a/${a.slug}</loc><lastmod>${new Date(a.created).toISOString().slice(0,10)}</lastmod></url>`).join('')}</urlset>`,{headers:{'content-type':'application/xml'}})}
   if(p=='/')return await home(env,u);
-  if(m=p.match(/^\/c\/([\w-]+)$/))return await cat(env,u,m[1]);
+  if(m=p.match(/^\/c\/([\w-]+)(?:\/([\w-]+))?$/))return await cat(env,u,m[1],m[2]);
   if(m=p.match(/^\/a\/([\w-]+)$/))return await art(env,u,m[1]);
  }catch(x){return new Response('Server error: '+x.message,{status:500})}
  return new Response('Page not found',{status:404});
